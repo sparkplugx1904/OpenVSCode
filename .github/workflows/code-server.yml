@@ -2,11 +2,21 @@ name: VS Code Server
 
 on:
   workflow_dispatch:
+    inputs:
+      os:
+        description: 'Target operating system for the runner'
+        required: false
+        default: 'ubuntu'
+        type: choice
+        options:
+          - ubuntu
+          - macos
+          - windows
 
 jobs:
   code-server:
     if: github.actor == 'sparkplugx1904'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.inputs.os == 'windows' && 'windows-latest' || github.event.inputs.os == 'macos' && 'macos-latest' || 'ubuntu-latest' }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -18,6 +28,25 @@ jobs:
           PASSWORD: ${{ secrets.PASSWORD }}
         run: |
           set -Eeuo pipefail
+
+          # Normalize OS selector (falls back to detecting the runner OS when unset)
+          runner_os="${{ github.event.inputs.os }}"
+          if [[ -z "$runner_os" ]]; then
+            case "$(uname -s 2>/dev/null || echo unknown)" in
+              Linux*) runner_os="ubuntu" ;;
+              Darwin*) runner_os="macos" ;;
+              MINGW*|MSYS*|CYGWIN*) runner_os="windows" ;;
+              *) runner_os="ubuntu" ;;
+            esac
+          fi
+
+          # Map OS to release asset naming and local code-server binary name
+          case "$runner_os" in
+            ubuntu)  cs_platform="linux";    cs_bin="bin/code-server";   tunnel_bin="cloudflared" ;;
+            macos)   cs_platform="macos";    cs_bin="bin/code-server";   tunnel_bin="cloudflared" ;;
+            windows) cs_platform="windows";  cs_bin="bin/code-server.cmd"; tunnel_bin="cloudflared.exe" ;;
+            *) echo "Unsupported OS: $runner_os" >&2; exit 1 ;;
+          esac
 
           workdir="$RUNNER_TEMP/code-server"
           mkdir -p "$workdir"
@@ -36,11 +65,32 @@ jobs:
             exit 1
           fi
 
-          curl -fsSL "https://github.com/coder/code-server/releases/download/v${version}/code-server-${version}-linux-amd64.tar.gz" \
+          host_arch="$(uname -m)"
+          case "$host_arch" in
+            arm64|aarch64) arch="arm64" ;;
+            *) arch="amd64" ;;
+          esac
+          [[ "$runner_os" == "windows" ]] && arch="amd64"
+
+          curl -fsSL "https://github.com/coder/code-server/releases/download/v${version}/code-server-${version}-${cs_platform}-${arch}.tar.gz" \
             | tar xz -C "$workdir" --strip-components=1
-          curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 \
-            -o "$workdir/cloudflared"
-          chmod +x "$workdir/cloudflared"
+
+          case "$runner_os" in
+            windows)
+              curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe \
+                -o "$workdir/cloudflared.exe"
+              ;;
+            macos)
+              curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-${arch}.tgz" \
+                | tar xz -C "$workdir"
+              chmod +x "$workdir/cloudflared"
+              ;;
+            *)
+              curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${arch}" \
+                -o "$workdir/cloudflared"
+              chmod +x "$workdir/cloudflared"
+              ;;
+          esac
 
           user_data_dir="$workdir/user-data"
           mkdir -p "$user_data_dir/User"
@@ -49,7 +99,7 @@ jobs:
           code_server_log="$workdir/code-server.log"
           tunnel_log="$workdir/cloudflared.log"
 
-          "$workdir/bin/code-server" \
+          "$workdir/$cs_bin" \
             --bind-addr 127.0.0.1:8080 \
             --auth password \
             --user-data-dir "$user_data_dir" \
@@ -63,7 +113,7 @@ jobs:
           }
           trap cleanup EXIT
 
-          for _ in {1..30}; do
+          for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:8080/ >/dev/null; then
               break
             fi
@@ -75,12 +125,12 @@ jobs:
             exit 1
           fi
 
-          "$workdir/cloudflared" tunnel --no-autoupdate --url http://127.0.0.1:8080 \
+          "$workdir/$tunnel_bin" tunnel --no-autoupdate --url http://127.0.0.1:8080 \
             >"$tunnel_log" 2>&1 &
           tunnel_pid=$!
 
           tunnel_url=""
-          for _ in {1..60}; do
+          for i in $(seq 1 60); do
             tunnel_url="$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' "$tunnel_log" | head -n 1 || true)"
             [[ -n "$tunnel_url" ]] && break
             sleep 1
