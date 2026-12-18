@@ -22,6 +22,9 @@ jobs:
       contents: read
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Start code-server and Cloudflare Tunnel
         shell: bash
         env:
@@ -101,7 +104,11 @@ jobs:
 
           user_data_dir="$workdir/user-data"
           mkdir -p "$user_data_dir/User"
-          printf '{"workbench.colorTheme":"Default Dark Modern"}\n' > "$user_data_dir/User/settings.json"
+          if [[ -f ".github/code-server-settings.json" ]]; then
+            cp ".github/code-server-settings.json" "$user_data_dir/User/settings.json"
+          else
+            printf '{"workbench.colorTheme":"Default Dark Modern"}\n' > "$user_data_dir/User/settings.json"
+          fi
 
           code_server_log="$workdir/code-server.log"
           tunnel_log="$workdir/cloudflared.log"
