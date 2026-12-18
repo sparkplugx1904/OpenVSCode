@@ -1,0 +1,5 @@
+.ENV
+INSTANCE
+workspace/
+*.zip
+*.tar
