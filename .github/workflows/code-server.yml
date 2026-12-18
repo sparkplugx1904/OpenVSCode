@@ -44,7 +44,7 @@ jobs:
           case "$runner_os" in
             ubuntu)  cs_platform="linux";    cs_bin="bin/code-server";   tunnel_bin="cloudflared" ;;
             macos)   cs_platform="macos";    cs_bin="bin/code-server";   tunnel_bin="cloudflared" ;;
-            windows) cs_platform="windows";  cs_bin="bin/code-server.cmd"; tunnel_bin="cloudflared.exe" ;;
+            windows) cs_platform="windows";  cs_bin="bin/code-server";   tunnel_bin="cloudflared.exe" ;;
             *) echo "Unsupported OS: $runner_os" >&2; exit 1 ;;
           esac
 
@@ -72,6 +72,12 @@ jobs:
           esac
           [[ "$runner_os" == "windows" ]] && arch="amd64"
 
+          # On Windows, RUNNER_TEMP uses backslash paths (e.g. D:\a\_temp)
+          # which bsdtar interprets as escape sequences. Convert to forward-slash.
+          if command -v cygpath >/dev/null 2>&1; then
+            workdir="$(cygpath -u "$workdir")"
+          fi
+
           curl -fsSL "https://github.com/coder/code-server/releases/download/v${version}/code-server-${version}-${cs_platform}-${arch}.tar.gz" \
             | tar xz -C "$workdir" --strip-components=1
 
@@ -79,6 +85,7 @@ jobs:
             windows)
               curl -fsSL https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe \
                 -o "$workdir/cloudflared.exe"
+              chmod +x "$workdir/cloudflared.exe"
               ;;
             macos)
               curl -fsSL "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-${arch}.tgz" \
